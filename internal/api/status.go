@@ -74,6 +74,7 @@ type statusJSON struct {
 	SOOPAuth   componentJSON `json:"soopAuth"`
 	Chat       chatJSON      `json:"chat"`
 	Live       bool          `json:"live"`
+	LiveKnown  bool          `json:"liveKnown"`
 	// Overall은 위 항목 중 가장 나쁜 색이다. 배지 하나만 그릴 때 쓴다.
 	Overall string `json:"overall"`
 }
@@ -96,15 +97,13 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) error {
 		} else {
 			out.SOOPAuth = componentJSON{Tone: toneOK, Label: "공식 인증됨",
 				Detail: "OAuth 토큰 자동 갱신 사용 중 · " + target.ExpiresAt.Local().Format("2006-01-02 15:04") + "까지"}
-			out.Live, _ = s.OAuth.LiveForBID(liveCtx, s.Store.Pool, bid)
+			live, err := s.OAuth.LiveForTarget(liveCtx, target)
+			out.Live, out.LiveKnown = live, err == nil
 		}
 		cancel()
 	} else {
 		out.SOOPAuth = componentJSON{Tone: toneWarn, Label: "SOOP 로그인 필요",
 			Detail: "SOOP으로 다시 로그인하면 공식 채팅 연동으로 전환됩니다."}
-		_ = s.Store.Pool.QueryRow(r.Context(),
-			`SELECT EXISTS(SELECT 1 FROM broadcasts WHERE bid = $1 AND ended_at IS NULL)`,
-			bid).Scan(&out.Live)
 	}
 
 	out.Overall = worstTone(out.Database.Tone, out.Session.Tone, out.SOOPAuth.Tone, out.Chat.Tone)

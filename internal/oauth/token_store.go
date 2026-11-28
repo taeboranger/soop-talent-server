@@ -209,12 +209,8 @@ func (r *Registry) BridgeTargets(ctx context.Context, db *store.DB) ([]BridgeTar
 	return out, nil
 }
 
-// LiveForBID는 승인받은 방송 여부 API로 현재 방송 상태를 확인한다.
-func (r *Registry) LiveForBID(ctx context.Context, db *store.DB, bid string) (bool, error) {
-	target, err := r.AccessForBID(ctx, db, bid)
-	if err != nil {
-		return false, err
-	}
+// LiveForTarget은 이미 확인한 토큰으로 현재 방송 상태를 조회한다.
+func (r *Registry) LiveForTarget(ctx context.Context, target BridgeTarget) (bool, error) {
 	cfg, ok := r.Config(Soop)
 	if !ok {
 		return false, fmt.Errorf("SOOP OAuth가 설정되지 않았습니다")
@@ -225,8 +221,7 @@ func (r *Registry) LiveForBID(ctx context.Context, db *store.DB, bid string) (bo
 		return false, err
 	}
 	var out struct {
-		Result int    `json:"result"`
-		Msg    string `json:"msg"`
+		Result int `json:"result"`
 		Data   struct {
 			UserID string `json:"user_id"`
 			Status string `json:"status"`
@@ -235,8 +230,23 @@ func (r *Registry) LiveForBID(ctx context.Context, db *store.DB, bid string) (bo
 	if err := json.Unmarshal(body, &out); err != nil {
 		return false, err
 	}
-	if out.Result != 1 || !strings.EqualFold(strings.TrimSpace(out.Data.UserID), bid) {
+	if out.Result != 1 {
+		return false, fmt.Errorf("SOOP 방송 상태 조회 실패 (result=%d)", out.Result)
+	}
+	userID := strings.TrimSpace(out.Data.UserID)
+	if userID != "" && !strings.EqualFold(userID, target.BID) {
 		return false, fmt.Errorf("SOOP 방송 상태의 계정이 일치하지 않습니다")
 	}
-	return strings.EqualFold(strings.TrimSpace(out.Data.Status), "streaming"), nil
+	switch strings.ToLower(strings.TrimSpace(out.Data.Status)) {
+	case "streaming":
+		if userID == "" {
+			return false, fmt.Errorf("SOOP 방송 상태의 계정을 확인할 수 없습니다")
+		}
+		return true, nil
+	case "streamend", "offline":
+		// 방송이 끝났거나 꺼져 있을 때는 ID가 생략될 수 있다.
+		return false, nil
+	default:
+		return false, fmt.Errorf("SOOP 방송 상태를 확인할 수 없습니다")
+	}
 }

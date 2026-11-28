@@ -91,6 +91,38 @@ func TestSOOPExchange_토큰소유자ID검증(t *testing.T) {
 	}
 }
 
+func TestLiveForTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, response string
+		live, wantErr  bool
+	}{
+		{"streaming", `{"result":1,"data":{"user_id":"LIGHTSTONE1","status":"streaming"}}`, true, false},
+		{"stream ended", `{"result":1,"data":{"user_id":"lightstone1","status":"streamend"}}`, false, false},
+		{"offline without ID", `{"result":1,"data":{"status":"offline"}}`, false, false},
+		{"live without ID", `{"result":1,"data":{"status":"streaming"}}`, false, true},
+		{"another account", `{"result":1,"data":{"user_id":"another_bj","status":"streaming"}}`, false, true},
+		{"missing status", `{"result":1,"data":{"user_id":"lightstone1"}}`, false, true},
+		{"failed response", `{"result":0,"data":{"status":"offline"}}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodPost || req.PostFormValue("access_token") != "test-token" {
+					t.Error("expected an authenticated POST")
+				}
+				_, _ = w.Write([]byte(tc.response))
+			}))
+			defer server.Close()
+			r := &Registry{http: server.Client(), configs: map[Provider]Config{
+				Soop: {ClientID: "client", ClientSecret: "secret", UserInfoURL: server.URL},
+			}}
+			live, err := r.LiveForTarget(context.Background(), BridgeTarget{BID: "lightstone1", AccessToken: "test-token"})
+			if live != tc.live || (err != nil) != tc.wantErr {
+				t.Fatalf("live=%v, err=%v; want live=%v, error=%v", live, err, tc.live, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestSOOPExchange_방송국정보의CamelCaseID도받는다(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {

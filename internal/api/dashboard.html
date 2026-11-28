@@ -749,15 +749,19 @@ document.querySelectorAll("nav.tabs button").forEach((b) => {
     if (b.dataset.tab === "log") loadLog(true);
     if (b.dataset.tab === "shop") loadPages();
     if (b.dataset.tab === "rules") loadRules();
-    if (b.dataset.tab === "overview") { loadOverview(); loadConn(); }
+    if (b.dataset.tab === "overview") { loadOverview(); startConnPolling(); }
+    else stopConnPolling();
   });
 });
 
 // ── 연결 상태 ────────────────────────────────────────────────────────
 // 서버·세션·채팅 연동·방송을 한 줄씩 보여 준다.
-// 판정과 문구는 전부 서버(/api/status)가 내려준 것을 그대로 쓴다.
-const CONN_POLL_MS = 20000;
+// 연결 표와 요약 카드는 같은 /api/status 응답을 사용한다.
+const LIVE_POLL_MS = 20000;
+const IDLE_POLL_MS = 60000;
 let connTimer = null;
+let connPolling = false;
+let connRequest = null;
 
 // 로컬 DB는 왕복이 0.05ms 아래일 때가 흔하다. 그대로 반올림하면 "0ms"가 된다.
 const fmtMs = (ms) => (ms > 0 ? `${ms}ms` : "1ms 미만");
@@ -815,8 +819,11 @@ function renderConn(s) {
   });
   connRow("채팅 연동", c.tone, c.label, bits.filter(Boolean).join(" · "), toggle);
 
-  connRow("방송", s.live ? "ok" : "off", s.live ? "방송 중" : "대기",
-    s.live ? "" : "방송이 시작되면 자동으로 수집합니다.");
+  const broadcast = s.liveKnown
+    ? (s.live ? ["ok", "방송 중"] : ["off", "대기"])
+    : ["warn", "확인 불가"];
+  $("stLive").textContent = broadcast[1];
+  connRow("방송", ...broadcast);
 
   // SDK의 세부 오류는 서버 운영 로그에서만 본다. 방송 종료(104)처럼 정상적인
   // 대기 상태를 스트리머에게 장애로 보이게 하지 않는다.
@@ -825,6 +832,7 @@ function renderConn(s) {
 }
 
 function renderConnOffline(reason) {
+  $("stLive").textContent = "확인 불가";
   $("connRows").replaceChildren();
   $("connCheckedAt").textContent = new Date().toLocaleTimeString("ko-KR");
   connRow("서버", "bad", "응답 없음", reason || "상태를 확인하지 못했습니다.");
@@ -832,11 +840,27 @@ function renderConnOffline(reason) {
 }
 
 async function loadConn({ announce = false } = {}) {
+  if (!connPolling || document.visibilityState !== "visible") return;
+  cancelConnCheck();
+  const request = new AbortController();
+  connRequest = request;
+  let nextCheck = IDLE_POLL_MS;
   try {
-    renderConn(await api("/api/status"));
+    const status = await api("/api/status", { signal: request.signal });
+    if (request.signal.aborted) return;
+    renderConn(status);
+    if (status.liveKnown && status.live) nextCheck = LIVE_POLL_MS;
   } catch (e) {
+    if (request.signal.aborted) return;
     renderConnOffline(e.message);
     if (announce) msg("bad", e.message);
+  } finally {
+    if (connRequest === request) {
+      connRequest = null;
+      if (connPolling && document.visibilityState === "visible") {
+        connTimer = setTimeout(loadConn, nextCheck);
+      }
+    }
   }
 }
 
@@ -861,19 +885,23 @@ async function setChat(on) {
 }
 
 function startConnPolling() {
-  stopConnPolling();
-  // 보이지 않는 탭에서까지 두드리지 않는다.
-  connTimer = setInterval(() => {
-    if (document.visibilityState === "visible") loadConn();
-  }, CONN_POLL_MS);
+  connPolling = !document.querySelector('[data-pane="overview"]').hidden;
+  loadConn();
+}
+function cancelConnCheck() {
+  clearTimeout(connTimer);
+  connTimer = null;
+  connRequest?.abort();
+  connRequest = null;
 }
 function stopConnPolling() {
-  if (connTimer) clearInterval(connTimer);
-  connTimer = null;
+  connPolling = false;
+  cancelConnCheck();
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && connTimer) loadConn();
+  if (document.visibilityState === "visible") loadConn();
+  else cancelConnCheck();
 });
 $("connRefresh").addEventListener("click", () => loadConn({ announce: true }));
 // ── 대시보드 ─────────────────────────────────────────────────────────
@@ -883,7 +911,6 @@ async function loadOverview() {
     $("stUsers").textContent = fmtNum(s.users);
     $("stPoints").textContent = fmtNum(s.totalPoints);
     $("stEvents").textContent = fmtNum(s.events);
-    $("stLive").textContent = s.live ? "방송 중" : "대기";
 
     const tb = $("holders");
     tb.replaceChildren();
@@ -1669,7 +1696,6 @@ async function start() {
   $("bidBadge").hidden = false;
   loadOverview();
   loadRecentGrants();
-  loadConn();
   startConnPolling();
 }
 

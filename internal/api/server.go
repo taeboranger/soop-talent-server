@@ -545,17 +545,12 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) error {
 		  FROM point_events WHERE bid = $1`, bid).Scan(&users, &events, &total); err != nil {
 		return err
 	}
-	var live bool
-	_ = s.Store.Pool.QueryRow(r.Context(),
-		`SELECT EXISTS(SELECT 1 FROM broadcasts WHERE bid = $1 AND ended_at IS NULL)`,
-		bid).Scan(&live)
-
 	var pts int64
 	if total != nil {
 		pts = *total
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"bid": bid, "users": users, "events": events, "totalPoints": pts, "live": live,
+		"bid": bid, "users": users, "events": events, "totalPoints": pts,
 	})
 	return nil
 }
