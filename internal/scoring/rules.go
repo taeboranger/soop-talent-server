@@ -2,9 +2,12 @@ package scoring
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
+	"github.com/sooptalent/server/internal/apperr"
 	"github.com/sooptalent/server/internal/store"
 )
 
@@ -34,9 +37,11 @@ type ChatRules struct {
 }
 
 type RankRules struct {
-	TopPoints   int  `json:"topPoints"`   // 1위 달란트. 100위까지 선형 감소
-	EnableWatch bool `json:"enableWatch"` // 참여시간 랭킹 반영
-	EnableChat  bool `json:"enableChat"`  // 채팅입력 랭킹 반영
+	TopPoints       int  `json:"topPoints"`       // 1위 달란트
+	DecreasePerRank *int `json:"decreasePerRank"` // nil: 기존 비례 감소, 0: 동일 지급, 양수: 순위당 차감
+	MaxRank         int  `json:"maxRank"`         // 지급 순위 상한. 0이면 랭킹 지급 중지
+	EnableWatch     bool `json:"enableWatch"`     // 참여시간 랭킹 반영
+	EnableChat      bool `json:"enableChat"`      // 채팅입력 랭킹 반영
 }
 
 type DonationRules struct {
@@ -65,7 +70,7 @@ func DefaultRules() Rules {
 	return Rules{
 		Stay:      StayRules{IntervalMinutes: 10, Points: 5, GraceSeconds: 120},
 		Chat:      ChatRules{Points: 2, MinLength: 2, PerMinuteCap: 3, DailyCap: 200},
-		Rank:      RankRules{TopPoints: 100, EnableWatch: true, EnableChat: true},
+		Rank:      RankRules{TopPoints: 100, MaxRank: 100, EnableWatch: true, EnableChat: true},
 		Donation:  DonationRules{StarBalloonRate: 10, AdBalloonRate: 10},
 		Subscribe: SubscribeRules{Base: 300, PerMonth: 50, MaxMonths: 24},
 		Fanclub:   FanclubRules{JoinPoints: 500},
@@ -73,19 +78,43 @@ func DefaultRules() Rules {
 	}
 }
 
-// RankPoints는 순위에 따른 가산점이다. 1위가 TopPoints, 100위가 1점이 되도록 선형 감소한다.
+// RankPoints retains the old proportional formula when no custom decrement is set.
+// Custom decrements subtract fixed whole units per rank and clamp at zero.
 func (r RankRules) RankPoints(rank int) int {
 	const maxRank = 100 // SOOP이 돌려주는 랭킹 상한
-	if rank < 1 || rank > maxRank || r.TopPoints <= 0 {
+	if rank < 1 || rank > maxRank || rank > r.MaxRank || r.TopPoints <= 0 {
 		return 0
 	}
+	if r.DecreasePerRank != nil {
+		if *r.DecreasePerRank < 0 {
+			return 0
+		}
+		pts := int64(r.TopPoints) - int64(*r.DecreasePerRank)*int64(rank-1)
+		if pts <= 0 {
+			return 0
+		}
+		return int(pts)
+	}
 	// ceil(TopPoints * (1 - (rank-1)/maxRank))
-	num := r.TopPoints * (maxRank - rank + 1)
+	num := int64(r.TopPoints) * int64(maxRank-rank+1)
 	pts := (num + maxRank - 1) / maxRank
 	if pts < 1 {
 		return 1
 	}
-	return pts
+	return int(pts)
+}
+
+func (r RankRules) Validate() error {
+	if r.MaxRank < 0 || r.MaxRank > 100 {
+		return apperr.New("랭킹 지급 순위는 0~100위 범위로 입력해 주세요. 0이면 지급하지 않습니다")
+	}
+	if r.TopPoints < 0 || int64(r.TopPoints) > 2147483647 {
+		return apperr.New("랭킹 1위 지급액은 0~2147483647 범위의 정수로 입력해 주세요")
+	}
+	if r.DecreasePerRank != nil && (*r.DecreasePerRank < 0 || int64(*r.DecreasePerRank) > 2147483647) {
+		return apperr.New("순위당 감소량은 0~2147483647 범위의 정수로 입력해 주세요")
+	}
+	return nil
 }
 
 const rulesKey = "rules"
@@ -97,10 +126,13 @@ func Load(ctx context.Context, pool *store.DB, bid string) (Rules, error) {
 
 	var raw []byte
 	err := pool.QueryRow(ctx,
-		`SELECT value FROM scoring_rules WHERE bid = $1 AND key = $2`, bid, rulesKey).Scan(&raw)
-	if err != nil {
+		"SELECT value FROM scoring_rules WHERE bid = $1 AND `key` = $2", bid, rulesKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
 		// 행이 없으면 기본값을 쓴다.
 		return out, nil
+	}
+	if err != nil {
+		return out, fmt.Errorf("지급 기준 조회: %w", err)
 	}
 	if len(raw) == 0 {
 		return out, nil
@@ -113,13 +145,15 @@ func Load(ctx context.Context, pool *store.DB, bid string) (Rules, error) {
 }
 
 func Save(ctx context.Context, pool *store.DB, bid string, r Rules) error {
+	if err := r.Rank.Validate(); err != nil {
+		return err
+	}
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	_, err = pool.Exec(ctx, `
-		INSERT INTO scoring_rules (bid, key, value) VALUES ($1, $2, $3)
-		ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = NOW(6)`,
+	_, err = pool.Exec(ctx, "INSERT INTO scoring_rules (bid, `key`, value) VALUES ($1, $2, $3) "+
+		"ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = NOW(6)",
 		bid, rulesKey, b)
 	return err
 }

@@ -367,8 +367,11 @@ func (s *Server) handleGetRules(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) handlePutRules(w http.ResponseWriter, r *http.Request) error {
-	// 기본값 위에 덮어쓰므로 일부만 보내도 나머지는 유지된다.
-	rules := scoring.DefaultRules()
+	// 저장된 설정 위에 덮어써 구버전 확장이 모르는 새 항목도 보존한다.
+	rules, err := scoring.Load(r.Context(), s.Store.Pool, bidOf(r))
+	if err != nil {
+		return err
+	}
 	if err := decode(w, r, &rules); err != nil {
 		return err
 	}

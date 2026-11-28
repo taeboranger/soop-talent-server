@@ -389,17 +389,32 @@
 
     <!-- 직접 지급 -->
     <div class="tabpane stack" data-pane="grant" hidden>
-      <div class="card stack" style="max-width:520px">
+      <div class="card stack" style="max-width:680px">
         <h2>달란트 직접 지급</h2>
         <div class="field">
           <label class="label" for="grantUser">시청자 아이디</label>
-          <input type="text" id="grantUser" placeholder="예: chulsoo123" spellcheck="false">
-          <span class="hint">SOOP 아이디입니다. 닉네임이 아닙니다.</span>
+          <textarea id="grantUser" rows="4" placeholder="chulsoo123, younghee456, viewer789" spellcheck="false" maxlength="128000" aria-describedby="grantTargetHint grantCount"></textarea>
+          <span class="hint" id="grantTargetHint">SOOP 아이디를 쉼표 또는 줄바꿈으로 구분하세요. 중복은 한 번만 지급하며, 한 번에 최대 500명까지 가능합니다.</span>
+          <span class="small muted" id="grantCount" aria-live="polite">대상 0명</span>
         </div>
         <div class="field">
-          <label class="label" for="grantAmount">달란트</label>
+          <span class="label">내 방송국 목록에서 추가</span>
+          <div class="row" style="flex-wrap:wrap;gap:8px">
+            <button type="button" data-grant-audience="topfans">누적 열혈 불러오기</button>
+            <button type="button" data-grant-audience="subscribers">구독팬 불러오기</button>
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:8px">
+            <label class="small" for="grantMonth">조회 월</label>
+            <input type="month" id="grantMonth" style="width:170px;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)">
+            <button type="button" data-grant-audience="monthly">월별 열혈 불러오기</button>
+          </div>
+          <span class="hint">SOOP 방송국의 공개 상위 목록을 기존 입력에 추가합니다. 구독팬 전체 명단이 아니며, 목록을 불러오는 것만으로 지급되지는 않습니다.</span>
+          <span class="small muted" id="grantAudienceStatus" role="status"></span>
+        </div>
+        <div class="field">
+          <label class="label" for="grantAmount">1인당 달란트</label>
           <input type="number" id="grantAmount" placeholder="100" step="1">
-          <span class="hint">음수를 넣으면 회수됩니다. 예: -50</span>
+          <span class="hint">모든 대상에게 같은 금액을 지급합니다. 음수를 넣으면 회수됩니다. 예: -50</span>
         </div>
         <div class="field">
           <label class="label" for="grantReason">사유</label>
@@ -407,7 +422,8 @@
           <span class="hint">내역에 그대로 기록됩니다. 나중에 왜 줬는지 알 수 있게 적어 주세요.</span>
         </div>
         <div class="row">
-          <button class="primary" id="doGrant">지급</button>
+          <button class="primary" id="doGrant">지급 내용 확인</button>
+          <button type="button" id="resetGrantAttempt" hidden>이전 요청 확인 후 새 지급</button>
         </div>
       </div>
       <div class="card" style="padding:0" id="recentGrantCard" hidden>
@@ -465,7 +481,12 @@
         <h3>일별 랭킹 가산점</h3>
         <div class="rule-grid">
           <span>1위 달란트</span><span><input type="number" id="rank.topPoints" min="0" max="100000"> 달란트</span>
-          <span class="hint">100위까지 순위에 따라 줄어듭니다. 1위 100이면 50위는 51입니다.</span>
+          <span><label for="rank.maxRank">지급 순위</label></span><span><input type="number" id="rank.maxRank" min="0" max="100" step="1"> 위까지</span>
+          <span><label for="rank.autoDecrease">자동 감소 (기존 방식)</label></span><span><input type="checkbox" id="rank.autoDecrease" checked style="width:auto"></span>
+          <span><label for="rank.decreasePerRank">한 순위당 감소량</label></span><span><input type="number" id="rank.decreasePerRank" min="0" max="100000" step="1" value="1" disabled> 달란트</span>
+          <span class="hint">자동 감소를 끄면 감소량을 직접 정할 수 있습니다. 감소량 0은 동일 금액, 지급 순위 0은 지급 중지입니다. 계산 금액이 0 이하면 지급하지 않습니다.</span>
+          <span class="hint" id="rankPreview" role="status"></span>
+          <span class="hint">시청시간·채팅 랭킹에 공통 적용됩니다. 이후 새로 적립하는 랭킹에 적용되며, 이미 지급한 금액은 바뀌지 않습니다.</span>
           <span><label for="rank.enableWatch">참여시간 랭킹 반영</label></span>
           <span><input type="checkbox" id="rank.enableWatch" style="width:auto"></span>
           <span><label for="rank.enableChat">채팅입력 랭킹 반영</label></span>
@@ -602,6 +623,13 @@ function soopMark() {
 function signOut() {
   $("rewardUnitDialog").close();
   applyRewardUnit(DEFAULT_UNIT);
+  grantAttempt = null;
+  $("grantUser").value = "";
+  $("grantAmount").value = "";
+  $("grantReason").value = "";
+  $("grantAudienceStatus").textContent = "";
+  $("resetGrantAttempt").hidden = true;
+  updateGrantCount();
   token = ""; me = null;
   localStorage.removeItem(KEY);
   stopConnPolling();
@@ -962,23 +990,82 @@ $("logMore").addEventListener("click", () => loadLog(false));
 $("logUser").addEventListener("keydown", (e) => { if (e.key === "Enter") loadLog(true); });
 
 // ── 직접 지급 ────────────────────────────────────────────────────────
+let grantAttempt = null;
+function grantIDs() {
+  const ids = [], seen = new Set();
+  for (const raw of $("grantUser").value.split(/[,\r\n]+/)) {
+    const text = raw.trim();
+    if (!text) continue;
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}(\([0-9]+\))?$/.test(text)) throw new Error("아이디 형식을 확인해 주세요. 닉네임이 아닌 SOOP 아이디를 입력하세요.");
+    const id = text.replace(/\(\d+\)$/, "");
+    if (!seen.has(id.toLowerCase())) { ids.push(id); seen.add(id.toLowerCase()); }
+  }
+  if (ids.length > 500) throw new Error("한 번에 최대 500명까지 지급할 수 있습니다.");
+  return ids;
+}
+function updateGrantCount() {
+  try { $("grantCount").textContent = `대상 ${fmtNum(grantIDs().length)}명 · 중복 제외`; }
+  catch (e) { $("grantCount").textContent = e.message; }
+}
+$("grantUser").addEventListener("input", updateGrantCount);
+const grantKSTParts = Object.fromEntries(new Intl.DateTimeFormat("en", {timeZone:"Asia/Seoul",year:"numeric",month:"2-digit"}).formatToParts(new Date()).map(p=>[p.type,p.value]));
+$("grantMonth").value = $("grantMonth").max = `${grantKSTParts.year}-${grantKSTParts.month}`;
+for (const button of document.querySelectorAll("[data-grant-audience]")) {
+  button.addEventListener("click", async () => {
+    const buttons = [...document.querySelectorAll("[data-grant-audience]")];
+    buttons.forEach(b=>b.disabled=true);
+    $("grantAudienceStatus").textContent = "SOOP 목록을 불러오는 중입니다…";
+    const loginToken = token;
+    try {
+      const source = button.dataset.grantAudience;
+      if (source === "monthly" && !$("grantMonth").value) throw new Error("조회할 월을 선택해 주세요.");
+      const result = await api(`/api/points/grant-audience?source=${source}&month=${encodeURIComponent($("grantMonth").value)}`);
+      if (loginToken !== token) return;
+      const current = grantIDs();
+      const merged = [...current, ...result.userIds];
+      const saved = $("grantUser").value;
+      $("grantUser").value = merged.join(", ");
+      try { $("grantUser").value = grantIDs().join(", "); } catch(e) { $("grantUser").value=saved; throw e; }
+      updateGrantCount();
+      const period = result.month ? ` (${result.month.slice(0,4)}-${result.month.slice(4)})` : "";
+      $("grantAudienceStatus").textContent = `${button.textContent.replace(" 불러오기", "")}${period}: ${result.userIds.length}명 조회, ${grantIDs().length-current.length}명 추가 · ${result.scope}`;
+    } catch(e) { $("grantAudienceStatus").textContent = e.message; }
+    finally { buttons.forEach(b=>b.disabled=false); }
+  });
+}
+$("resetGrantAttempt").addEventListener("click", () => {
+  if (!confirm("이전 요청은 이미 지급되었을 수 있습니다. 최근 지급 내역을 확인하셨나요? 새 요청으로 보내면 같은 대상에게 다시 지급됩니다.")) return;
+  grantAttempt=null; $("resetGrantAttempt").hidden=true;
+});
 $("doGrant").addEventListener("click", async () => {
   const btn = $("doGrant");
+  const fields = [$("grantUser"),$("grantAmount"),$("grantReason"),$("grantMonth"),$("resetGrantAttempt"),...document.querySelectorAll("[data-grant-audience]")];
+  const disabledBefore = fields.map(f=>f.disabled);
+  fields.forEach(f=>f.disabled=true);
   btn.disabled = true; msg(null);
   try {
-    const entry = await api("/api/points/grant", {
+    const ids=grantIDs(), amount=Number($("grantAmount").value), reason=$("grantReason").value.trim();
+    if (!ids.length) throw new Error("대상 아이디를 입력해 주세요.");
+    if (!Number.isInteger(amount) || amount===0 || amount < -2147483648 || amount > 2147483647) throw new Error("0이 아닌 정수 금액을 입력해 주세요 (32비트 정수 범위).");
+    if (!reason || [...reason].length > 200) throw new Error("지급 사유를 1~200자로 입력해 주세요.");
+    const payload={userIds:[...ids].sort().join(","),amount,reason}, signature=JSON.stringify(payload);
+    if(grantAttempt && grantAttempt.signature!==signature) throw new Error("이전 요청의 결과가 확인되지 않았습니다. 이전 내용으로 다시 확인하거나, 최근 지급 내역 확인 후 ‘새 지급’을 선택하세요.");
+    if (!confirm(`${ids.length}명에게 각각 ${fmtNum(amount)} ${rewardUnit}\n전체 증감: ${fmtNum(amount*ids.length)} ${rewardUnit}\n사유: ${reason}\n\n${amount<0?"회수":"지급"}하시겠습니까?`)) return;
+    if(!grantAttempt) grantAttempt={signature,requestKey:crypto.randomUUID()};
+    const result = await api("/api/points/grant-batch", {
       method: "POST",
-      body: JSON.stringify({
-        userId: $("grantUser").value.trim(),
-        amount: Number($("grantAmount").value),
-        reason: $("grantReason").value.trim(),
-      }),
+      body: JSON.stringify({...payload,requestKey:grantAttempt.requestKey}),
     });
-    msg("ok", entry.line);
+    grantAttempt=null; $("resetGrantAttempt").hidden=true;
+    msg("ok", `${result.replayed?"이전 요청의 지급 완료를 확인했습니다":"지급 완료"} · ${result.count}명, 1인당 ${fmtNum(result.amount)} ${rewardUnit}, 전체 ${fmtNum(result.totalAmount)} ${rewardUnit}`);
     $("grantAmount").value = ""; $("grantReason").value = "";
     loadRecentGrants();
-  } catch (e) { msg("bad", e.message); }
-  finally { btn.disabled = false; }
+  } catch (e) {
+    if (e.status===400 || e.status===401 || e.status===403) grantAttempt=null;
+    $("resetGrantAttempt").hidden=!grantAttempt;
+    msg("bad", e.message + (grantAttempt?" 결과가 확인되지 않았다면 입력 내용을 유지하고 다시 요청해 주세요. 같은 요청은 중복 지급하지 않습니다.":""));
+  }
+  finally { btn.disabled = false; fields.forEach((f,i)=>f.disabled=disabledBefore[i]); }
 });
 
 async function loadRecentGrants() {
@@ -1456,13 +1543,24 @@ function orderTable(orders) {
 const FIELD_IDS = [
   "stay.intervalMinutes","stay.points","stay.graceSeconds",
   "chat.points","chat.minLength","chat.perMinuteCap","chat.dailyCap",
-  "rank.topPoints","rank.enableWatch","rank.enableChat",
+  "rank.topPoints","rank.maxRank","rank.enableWatch","rank.enableChat",
   "donation.starBalloonRate","donation.adBalloonRate",
   "subscribe.base","subscribe.perMonth","subscribe.maxMonths",
   "fanclub.joinPoints",
   "manual.postPoints","manual.commentPoints",
 ];
 const getPath = (o, p) => p.split(".").reduce((x, k) => x?.[k], o);
+function refreshRankPreview() {
+  const top = Number($("rank.topPoints").value), limit = Number($("rank.maxRank").value);
+  const auto = $("rank.autoDecrease").checked, step = Number($("rank.decreasePerRank").value);
+  $("rank.decreasePerRank").disabled=auto;
+  const preview=$("rankPreview");
+  if (!Number.isInteger(top) || top<0 || !Number.isInteger(limit) || limit<0 || limit>100 || (!auto&&(!Number.isInteger(step)||step<0))) { preview.textContent="유효한 정수를 입력해 주세요";return; }
+  if (limit===0 || top===0) { preview.textContent="랭킹 가산점을 지급하지 않습니다";return; }
+  const ranks=[...new Set([1,2,10,50,limit,limit+1,100])].filter(rank=>rank<=100).sort((a,b)=>a-b);
+  preview.textContent=ranks.map(rank=>`${rank}위 ${fmtNum(rank>limit?0:Math.max(0,auto?Math.ceil(top*(101-rank)/100):top-step*(rank-1)))} ${rewardUnit}`).join(" · ");
+}
+for (const id of ["rank.topPoints","rank.maxRank","rank.autoDecrease","rank.decreasePerRank"]) $(id).addEventListener("input",refreshRankPreview);
 function setPath(o, p, v) {
   const ks = p.split("."); const last = ks.pop();
   ks.reduce((x, k) => (x[k] ??= {}), o)[last] = v;
@@ -1473,6 +1571,10 @@ function fillRules(r) {
     const v = getPath(r, id);
     if (e.type === "checkbox") e.checked = Boolean(v); else e.value = v ?? 0;
   }
+  $("rank.maxRank").value=r.rank?.maxRank??100;
+  $("rank.autoDecrease").checked=r.rank?.decreasePerRank==null;
+  $("rank.decreasePerRank").value=r.rank?.decreasePerRank??1;
+  refreshRankPreview();
 }
 function readRules() {
   const r = {};
@@ -1480,6 +1582,9 @@ function readRules() {
     const e = $(id); if (!e) continue;
     setPath(r, id, e.type === "checkbox" ? e.checked : Number(e.value));
   }
+  r.rank.decreasePerRank=$("rank.autoDecrease").checked?null:Number($("rank.decreasePerRank").value);
+  if (!Number.isInteger(r.rank.maxRank)||r.rank.maxRank<0||r.rank.maxRank>100) throw new Error("지급 순위는 0~100위의 정수로 입력해 주세요.");
+  if (r.rank.decreasePerRank!==null&&(!Number.isInteger(r.rank.decreasePerRank)||r.rank.decreasePerRank<0)) throw new Error("한 순위당 감소량은 0 이상의 정수로 입력해 주세요.");
   return r;
 }
 async function loadRules() {

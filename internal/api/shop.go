@@ -30,6 +30,8 @@ func (s *Server) shopRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/points/log", s.approved(s.handlePointLog))
 	mux.Handle("GET /api/points/holders", s.approved(s.handleHolders))
 	mux.Handle("POST /api/points/grant", s.approved(s.handleGrant))
+	mux.Handle("POST /api/points/grant-batch", s.approved(s.handleGrantBatch))
+	mux.Handle("GET /api/points/grant-audience", s.approved(s.handleGrantAudience))
 
 	// 보상 미리보기 이미지
 	mux.Handle("POST /api/shop/images", s.approved(s.handleImageUpload))
