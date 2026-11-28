@@ -38,7 +38,7 @@ type ChatRules struct {
 
 type RankRules struct {
 	TopPoints       int  `json:"topPoints"`       // 1위 달란트
-	DecreasePerRank *int `json:"decreasePerRank"` // nil: 기존 비례 감소, 0: 동일 지급, 양수: 순위당 차감
+	DecreasePerRank int  `json:"decreasePerRank"` // 낮은 순위로 한 칸 내려갈 때 차감할 금액
 	MaxRank         int  `json:"maxRank"`         // 지급 순위 상한. 0이면 랭킹 지급 중지
 	EnableWatch     bool `json:"enableWatch"`     // 참여시간 랭킹 반영
 	EnableChat      bool `json:"enableChat"`      // 채팅입력 랭킹 반영
@@ -70,7 +70,7 @@ func DefaultRules() Rules {
 	return Rules{
 		Stay:      StayRules{IntervalMinutes: 10, Points: 5, GraceSeconds: 120},
 		Chat:      ChatRules{Points: 2, MinLength: 2, PerMinuteCap: 3, DailyCap: 200},
-		Rank:      RankRules{TopPoints: 100, MaxRank: 100, EnableWatch: true, EnableChat: true},
+		Rank:      RankRules{TopPoints: 100, DecreasePerRank: 1, MaxRank: 100, EnableWatch: true, EnableChat: true},
 		Donation:  DonationRules{StarBalloonRate: 10, AdBalloonRate: 10},
 		Subscribe: SubscribeRules{Base: 300, PerMonth: 50, MaxMonths: 24},
 		Fanclub:   FanclubRules{JoinPoints: 500},
@@ -78,30 +78,13 @@ func DefaultRules() Rules {
 	}
 }
 
-// RankPoints retains the old proportional formula when no custom decrement is set.
-// Custom decrements subtract fixed whole units per rank and clamp at zero.
+// RankPoints subtracts fixed whole units per rank and clamps at zero.
 func (r RankRules) RankPoints(rank int) int {
 	const maxRank = 100 // SOOP이 돌려주는 랭킹 상한
-	if rank < 1 || rank > maxRank || rank > r.MaxRank || r.TopPoints <= 0 {
+	if rank < 1 || rank > maxRank || rank > r.MaxRank || r.TopPoints <= 0 || r.DecreasePerRank < 0 || int64(r.DecreasePerRank) > 2147483647 {
 		return 0
 	}
-	if r.DecreasePerRank != nil {
-		if *r.DecreasePerRank < 0 {
-			return 0
-		}
-		pts := int64(r.TopPoints) - int64(*r.DecreasePerRank)*int64(rank-1)
-		if pts <= 0 {
-			return 0
-		}
-		return int(pts)
-	}
-	// ceil(TopPoints * (1 - (rank-1)/maxRank))
-	num := int64(r.TopPoints) * int64(maxRank-rank+1)
-	pts := (num + maxRank - 1) / maxRank
-	if pts < 1 {
-		return 1
-	}
-	return int(pts)
+	return int(max(0, int64(r.TopPoints)-int64(r.DecreasePerRank)*int64(rank-1)))
 }
 
 func (r RankRules) Validate() error {
@@ -111,7 +94,7 @@ func (r RankRules) Validate() error {
 	if r.TopPoints < 0 || int64(r.TopPoints) > 2147483647 {
 		return apperr.New("랭킹 1위 지급액은 0~2147483647 범위의 정수로 입력해 주세요")
 	}
-	if r.DecreasePerRank != nil && (*r.DecreasePerRank < 0 || int64(*r.DecreasePerRank) > 2147483647) {
+	if r.DecreasePerRank < 0 || int64(r.DecreasePerRank) > 2147483647 {
 		return apperr.New("순위당 감소량은 0~2147483647 범위의 정수로 입력해 주세요")
 	}
 	return nil
@@ -137,7 +120,7 @@ func Load(ctx context.Context, pool *store.DB, bid string) (Rules, error) {
 	if len(raw) == 0 {
 		return out, nil
 	}
-	// 기본값 위에 덮어쓰므로 저장되지 않은 필드는 기본값이 유지된다.
+	// 기존 문서의 누락 또는 null 감소량은 기본값 1을 유지한다. 명시적 0은 그대로 읽힌다.
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return DefaultRules(), fmt.Errorf("규칙 파싱: %w", err)
 	}

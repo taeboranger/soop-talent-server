@@ -79,7 +79,7 @@ func TestRankSettingsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := read()
-	if r.Rank.MaxRank != 100 || r.Rank.DecreasePerRank != nil || r.Rank.RankPoints(100) != 2 {
+	if r.Rank.MaxRank != 100 || r.Rank.DecreasePerRank != 1 || r.Rank.RankPoints(100) != 101 {
 		t.Fatalf("legacy: %+v", r.Rank)
 	}
 	put(`{"rank":{"topPoints":100,"maxRank":20,"decreasePerRank":5}}`, 200)
@@ -95,7 +95,7 @@ func TestRankSettingsAPI(t *testing.T) {
 	}
 	put(`{"rank":{"topPoints":200}}`, 200) // Old extension omits new fields.
 	r = read()
-	if r.Rank.MaxRank != 20 || r.Rank.DecreasePerRank == nil || *r.Rank.DecreasePerRank != 5 {
+	if r.Rank.MaxRank != 20 || r.Rank.DecreasePerRank != 5 {
 		t.Fatalf("old client reset settings: %+v", r.Rank)
 	}
 	var sum, count int
@@ -117,14 +117,14 @@ func TestRankSettingsAPI(t *testing.T) {
 		t.Fatal("invalid request overwrote rules")
 	}
 	put(`{"rank":{"decreasePerRank":null,"maxRank":100}}`, 200)
-	if read().Rank.DecreasePerRank != nil {
-		t.Fatal("auto restore")
+	if read().Rank.DecreasePerRank != 0 {
+		t.Fatal("legacy null should preserve the existing decrement")
 	}
 	if res := request("POST", "/api/rules/reset", ""); res.Code != http.StatusOK {
 		t.Fatal(res.Body.String())
 	}
 	r = read()
-	if r.Rank.MaxRank != 100 || r.Rank.TopPoints != 100 || r.Rank.DecreasePerRank != nil {
+	if r.Rank.MaxRank != 100 || r.Rank.TopPoints != 100 || r.Rank.DecreasePerRank != 1 {
 		t.Fatal("reset")
 	}
 }

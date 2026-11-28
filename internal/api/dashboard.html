@@ -482,9 +482,8 @@
         <div class="rule-grid">
           <span>1위 달란트</span><span><input type="number" id="rank.topPoints" min="0" max="100000"> 달란트</span>
           <span><label for="rank.maxRank">지급 순위</label></span><span><input type="number" id="rank.maxRank" min="0" max="100" step="1"> 위까지</span>
-          <span><label for="rank.autoDecrease">자동 감소 (기존 방식)</label></span><span><input type="checkbox" id="rank.autoDecrease" checked style="width:auto"></span>
-          <span><label for="rank.decreasePerRank">한 순위당 감소량</label></span><span><input type="number" id="rank.decreasePerRank" min="0" max="100000" step="1" value="1" disabled> 달란트</span>
-          <span class="hint">자동 감소를 끄면 감소량을 직접 정할 수 있습니다. 감소량 0은 동일 금액, 지급 순위 0은 지급 중지입니다. 계산 금액이 0 이하면 지급하지 않습니다.</span>
+          <span><label for="rank.decreasePerRank">한 순위당 감소량</label></span><span><input type="number" id="rank.decreasePerRank" min="0" max="2147483647" step="1" value="1" required> 달란트</span>
+          <span class="hint">기본은 순위당 1 감소입니다. 감소량 0은 동일 금액, 지급 순위 0은 지급 중지입니다. 계산 금액이 0 이하면 지급하지 않습니다.</span>
           <span class="hint" id="rankPreview" role="status"></span>
           <span class="hint">시청시간·채팅 랭킹에 공통 적용됩니다. 이후 새로 적립하는 랭킹에 적용되며, 이미 지급한 금액은 바뀌지 않습니다.</span>
           <span><label for="rank.enableWatch">참여시간 랭킹 반영</label></span>
@@ -1552,15 +1551,14 @@ const FIELD_IDS = [
 const getPath = (o, p) => p.split(".").reduce((x, k) => x?.[k], o);
 function refreshRankPreview() {
   const top = Number($("rank.topPoints").value), limit = Number($("rank.maxRank").value);
-  const auto = $("rank.autoDecrease").checked, step = Number($("rank.decreasePerRank").value);
-  $("rank.decreasePerRank").disabled=auto;
+  const decrease = $("rank.decreasePerRank"), step = Number(decrease.value);
   const preview=$("rankPreview");
-  if (!Number.isInteger(top) || top<0 || !Number.isInteger(limit) || limit<0 || limit>100 || (!auto&&(!Number.isInteger(step)||step<0))) { preview.textContent="유효한 정수를 입력해 주세요";return; }
+  if (!Number.isInteger(top) || top<0 || !Number.isInteger(limit) || limit<0 || limit>100 || !decrease.checkValidity()) { preview.textContent="유효한 정수를 입력해 주세요";return; }
   if (limit===0 || top===0) { preview.textContent="랭킹 가산점을 지급하지 않습니다";return; }
   const ranks=[...new Set([1,2,10,50,limit,limit+1,100])].filter(rank=>rank<=100).sort((a,b)=>a-b);
-  preview.textContent=ranks.map(rank=>`${rank}위 ${fmtNum(rank>limit?0:Math.max(0,auto?Math.ceil(top*(101-rank)/100):top-step*(rank-1)))} ${rewardUnit}`).join(" · ");
+  preview.textContent=ranks.map(rank=>`${rank}위 ${fmtNum(rank>limit?0:Math.max(0,top-step*(rank-1)))} ${rewardUnit}`).join(" · ");
 }
-for (const id of ["rank.topPoints","rank.maxRank","rank.autoDecrease","rank.decreasePerRank"]) $(id).addEventListener("input",refreshRankPreview);
+for (const id of ["rank.topPoints","rank.maxRank","rank.decreasePerRank"]) $(id).addEventListener("input",refreshRankPreview);
 function setPath(o, p, v) {
   const ks = p.split("."); const last = ks.pop();
   ks.reduce((x, k) => (x[k] ??= {}), o)[last] = v;
@@ -1572,7 +1570,6 @@ function fillRules(r) {
     if (e.type === "checkbox") e.checked = Boolean(v); else e.value = v ?? 0;
   }
   $("rank.maxRank").value=r.rank?.maxRank??100;
-  $("rank.autoDecrease").checked=r.rank?.decreasePerRank==null;
   $("rank.decreasePerRank").value=r.rank?.decreasePerRank??1;
   refreshRankPreview();
 }
@@ -1582,9 +1579,10 @@ function readRules() {
     const e = $(id); if (!e) continue;
     setPath(r, id, e.type === "checkbox" ? e.checked : Number(e.value));
   }
-  r.rank.decreasePerRank=$("rank.autoDecrease").checked?null:Number($("rank.decreasePerRank").value);
+  const decrease = $("rank.decreasePerRank");
+  r.rank.decreasePerRank = Number(decrease.value);
   if (!Number.isInteger(r.rank.maxRank)||r.rank.maxRank<0||r.rank.maxRank>100) throw new Error("지급 순위는 0~100위의 정수로 입력해 주세요.");
-  if (r.rank.decreasePerRank!==null&&(!Number.isInteger(r.rank.decreasePerRank)||r.rank.decreasePerRank<0)) throw new Error("한 순위당 감소량은 0 이상의 정수로 입력해 주세요.");
+  if (!decrease.checkValidity()) throw new Error("한 순위당 감소량은 0~2147483647 범위의 정수로 입력해 주세요.");
   return r;
 }
 async function loadRules() {
